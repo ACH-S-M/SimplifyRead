@@ -8,6 +8,7 @@ function Invoke-BacaStep {
 }
 Invoke-BacaStep 'flutter' @('pub', 'get')
 Invoke-BacaStep 'dart' @('tool/fonts.dart')
+Invoke-BacaStep 'dart' @('tool/trocr.dart')
 New-Item -ItemType Directory -Force 'build/classes' | Out-Null
 Invoke-BacaStep 'javac' @('--release','17','-encoding','UTF-8','-d','build/classes','android/app/src/main/java/com/example/readlyynes/Docx.java','tool/FixtureTest.java')
 Invoke-BacaStep 'java' @('-ea','-cp','build/classes','FixtureTest')
@@ -25,5 +26,8 @@ if ($Integration) {
     $options = @('test','integration_test/reader_test.dart','--dart-define-from-file=build/fixtures.json')
     if ($Device) { $options += @('-d',$Device) }
     Invoke-BacaStep 'flutter' $options
+    $scanOptions = @('test','integration_test/scanner_test.dart')
+    if ($Device) { $scanOptions += @('-d',$Device) }
+    Invoke-BacaStep 'flutter' $scanOptions
 }
 Invoke-BacaStep 'flutter' @('build','apk','--debug')

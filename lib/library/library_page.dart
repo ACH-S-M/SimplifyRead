@@ -6,6 +6,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../core/models.dart';
 import '../core/theme/app_typography.dart';
 import '../reader/reader_page.dart';
+import '../features/scanner/scanner_cubit.dart';
+import '../features/scanner/scanner_screen.dart';
 import '../settings/settings.dart';
 import 'cards.dart';
 import 'library_cubit.dart';
@@ -78,6 +80,39 @@ class _LibraryPageState extends State<LibraryPage> {
     cubit.repo.cancel();
     setState(() => busy = null);
   }
+
+  Future<void> scanDocuments() async {
+    final scanner = ScannerCubit(cubit.repo);
+    final book = await Navigator.push<Book>(
+      context,
+      MaterialPageRoute(builder: (_) => ScannerScreen(scanner)),
+    );
+    if (!mounted) return;
+    try {
+      await cubit.refresh();
+      if (mounted && book != null) await open(book);
+    } catch (error) {
+      await failed(error);
+    }
+  }
+
+  Widget fileActions() => Wrap(
+    alignment: WrapAlignment.center,
+    spacing: 12,
+    runSpacing: 8,
+    children: [
+      OutlinedButton.icon(
+        onPressed: scanDocuments,
+        icon: const Icon(Icons.document_scanner_outlined),
+        label: const Text('Pindai'),
+      ),
+      FilledButton.icon(
+        onPressed: pick,
+        icon: const Icon(Icons.add),
+        label: const Text('Buka file'),
+      ),
+    ],
+  );
 
   Future<void> pick() async {
     if (busy != null) return;
@@ -287,22 +322,21 @@ class _LibraryPageState extends State<LibraryPage> {
               horizontal: MediaQuery.sizeOf(context).width >= 600 ? 24 : 16,
             ),
             child: switch (tab) {
-              0 => home(books, c),
+              0 => Column(
+                children: [
+                  Expanded(child: home(books, c)),
+                  if (books.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: fileActions(),
+                    ),
+                ],
+              ),
               1 => favorites(books, c),
               _ => SettingsPage(s),
             },
           ),
         ),
-        floatingActionButton: tab == 0 && books.isNotEmpty
-            ? FloatingActionButton.extended(
-                shape: const StadiumBorder(),
-                backgroundColor: c.primary,
-                foregroundColor: c.onPrimary,
-                onPressed: pick,
-                icon: const Icon(Icons.add),
-                label: const Text('Buka file'),
-              )
-            : null,
         bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
           onDestinationSelected: (v) => setState(() => tab = v),
@@ -347,11 +381,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: pick,
-                icon: const Icon(Icons.add),
-                label: const Text('Buka file'),
-              ),
+              fileActions(),
             ],
           ),
         ),
@@ -359,7 +389,7 @@ class _LibraryPageState extends State<LibraryPage> {
     final list = books.where((b) => b.matches(search.text, filter)).toList();
     if (bySize) list.sort((a, b) => b.size.compareTo(a.size));
     return ListView.builder(
-      padding: const EdgeInsets.only(top: 16, bottom: 104),
+      padding: const EdgeInsets.only(top: 16, bottom: 12),
       itemCount: 1 + list.length,
       itemBuilder: (ctx, i) {
         if (i == 0)

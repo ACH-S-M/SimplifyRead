@@ -16,6 +16,7 @@ Skrip memanggil Pub, mengambil font, membuat data uji sintetis, menjalankan peme
 ```powershell
 flutter pub get
 dart tool/fonts.dart
+dart tool/trocr.dart
 flutter run
 ```
 
@@ -37,7 +38,24 @@ flutter run
 - DOCX hingga 48 MiB, 2.048 entri ZIP, 16 MiB per entri dan 48 MiB hasil dekompresi kumulatif. XML UTF-8 hingga 5 MiB per bagian, kedalaman 64, total 90.000 elemen, maksimal 128 atribut per elemen dan 15.000 blok. DTD, deklarasi entitas, jalur absolut dan traversal ditolak. Makro dan relasi eksternal tidak dijalankan.
 - Gambar inline PNG dan JPEG hingga 8 MiB, sisi maksimal 8.192 piksel, hingga 12 juta piksel per gambar, total 32 juta piksel dan 128 gambar. Tabel dasar hingga 1.000 baris dan 64 kolom. Tabel ditampilkan sebagai teks sel dengan gulir horizontal.
 - Tampilan Word mengikuti lebar layar. Format lanjutan, header, footer, rumus, objek mengambang, penomoran kompleks dan tata letak cetak dapat berbeda atau dilewati. Sampul Word memakai ikon dan judul. DOC biner memerlukan aplikasi eksternal yang cocok.
-- Tidak ada penyuntingan, OCR, akun, sinkronisasi atau data contoh di aplikasi. Berbagi salinan dan membuka dokumen melalui aplikasi lain sebagai penerima intent masuk masih di luar implementasi P0.
+- OCR berlaku untuk foto baru. Penyuntingan isi PDF atau Word, akun dan sinkronisasi di luar cakupan. Berbagi salinan dan membuka dokumen melalui aplikasi lain sebagai penerima intent masuk masih di luar implementasi P0.
+
+## Pemindai dan OCR v2.1
+
+Di Beranda pilih **Pindai** dan ambil foto atau pilih beberapa JPG/PNG. Geser sudut, atur rotasi dan filter, lalu pilih **Terapkan & tinjau**. Untuk lembar campuran, tandai area tulisan tangan dan area yang perlu diabaikan pada pratinjau akhir. Atur halaman lain lewat ikon pengaturan pada kartu. Pilih kualitas sebelum memproses OCR. Tinjau dan koreksi kata atau baris sebelum menyimpan. Matikan OCR untuk PDF gambar. Hasil masuk ke koleksi lokal dan dapat dibuka, disalin atau dibagikan.
+
+- Folder `lib/features/scanner` memuat ScannerCubit, editor, tinjauan dan ekspor. Kanal `baca/scanner` menggunakan intent Android untuk kamera, galeri, berbagi dan pemilih tujuan. Foto kerja berada di ruang privat tanpa backup. Batas per gambar 64 MiB dan 30.000 piksel per sisi, dengan subsampling sebelum decode. Hemat, Standar dan Tinggi menggunakan sisi panjang maksimum 1600, 2400 dan 3200 piksel serta JPEG 70, 85 dan 92. Deteksi awal tepi mengandalkan kontras kertas terang. Koreksi empat sudut tersedia jika latar kurang kontras.
+- Pemrosesan Kotlin berjalan berurutan. [ExifInterface 1.4.1](https://developer.android.com/jetpack/androidx/releases/exifinterface) membaca orientasi. Raster JPEG baru tidak menyalin EXIF. [ML Kit Latin 16.0.1](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) memakai artefak model bundel. Mode campuran menutupi area pada salinan kerja OCR cetak. Detektor tulisan tangan memakai proyeksi tinta pada kemiringan ?5? hingga 5?. Potongan dan kotak baris tetap sejajar sumbu gambar. Pada tulisan rapat, sambung, bergaris atau buram, periksa batas, pisahkan atau gabungkan baris dan koreksi teks.
+- `tool/build.ps1` menjalankan `dart tool/trocr.dart` untuk menyiapkan [TrOCR small handwritten ONNX](https://huggingface.co/Xenova/trocr-small-handwritten/tree/9ef961fec33b56615026fbe77b9da68d6237cddb/onnx) sebelum build. Repositori konversi berlabel MIT. Encoder dan decoder kuantisasi sekitar 63 MB sebelum pengemasan. [ONNX Runtime Android 1.22.0](https://onnxruntime.ai/docs/get-started/with-java.html) memproses setiap baris secara lokal dengan padding persegi, normalisasi dari konfigurasi dan decoding greedy maksimal 96 token. Aset model, konfigurasi dan kosakata disiapkan di `android/app/src/main/assets/trocr/`, yang dikecualikan dari Git. Build langsung tanpa persiapan aset dapat menghasilkan kegagalan HTR. Jika gagal, periksa pesan di kartu, coba lagi, ketik manual atau ekspor gambar. Validasi lisensi redistribusi model asal, kesetaraan tokenizer dan akurasi terhadap model referensi masih tertunda.
+- Penulis PDF Dart memakai font TrueType tertanam, Identity-H, ToUnicode dan mode teks 3. PDF memakai A4 atau 150 dpi. Setelah memeriksa jumlah halaman, aplikasi mengimpor file sementara lewat jalur SHA-256 yang sama dengan pembaca. Draf dipertahankan saat proses dibatalkan dalam sesi. Pemulihan draf setelah mulai ulang dan ekspor TXT merupakan P1.
+
+### Pemeriksaan pemindaian
+
+Jalankan `python tool/scan_fixtures.py assets/fonts/Inter.ttf` dengan Pillow, pypdfium2 dan Dart pada PATH. Argumen kedua opsional adalah path dart.exe. Fixture berada di `build/scan/`. Skrip memeriksa ekspor dengan transkripsi sintetis, termasuk koreksi kosong, urutan, posisi, ekstraksi dan kecocokan piksel. Uji detektor terpisah menggunakan `kotlinc android/app/src/main/kotlin/com/example/readlyynes/LineDetector.kt tool/LineDetectorTest.kt -include-runtime -d build/lines.jar` lalu `java -jar build/lines.jar`.
+
+Gunakan emulator kosong untuk `tool/build.ps1 -Integration`. Tes pemindai membuat gambar sintetis di perangkat, memotong LUAR42, mengenali tiga kata, mengoreksi MERAPI17 menjadi MERAPI18, memindahkan halaman, dan membaca ulang kedua mode PDF. Lanjutkan dengan instalasi bersih dalam mode pesawat. Periksa kamera, izin ditolak, galeri, orientasi EXIF, filter, pencarian dan penyalinan pada Baca serta pembaca lain. Uji H01?H05 dengan catatan berizin termasuk Rute 18 menjadi Rute 19 dan formulir campuran. Uji pembatalan, ruang habis dan 10 foto 12 MP pada RAM 4 GB. Catat durasi, RAM puncak dan selisih ukuran APK.
+
+Untuk H06 dan evaluasi cetak, jalankan `python tool/cer.py data.jsonl` di luar repositori dengan path skrip yang sesuai. Setiap baris berisi satu objek JSON dengan `engine`, `language`, `condition`, `reference`, `raw` dan `ms`. Gunakan transkripsi halaman lengkap sebelum koreksi, termasuk string kosong jika semua baris terlewat. Bandingkan ML Kit, model acuan dan model kuantisasi pada foto yang sama. Kelompokkan 10 halaman cetak (5 per bahasa) dan 30 foto catatan dari minimal 10 penulis (20 Indonesia, 10 Inggris) menurut tulisan lepas, sambung dan kondisi buram. Target CER awal 5% untuk cetak bersih dan 20% untuk tulisan lepas jelas per bahasa.
 
 ## Verifikasi
 
@@ -60,4 +78,12 @@ Ganti nama perangkat dengan ID emulator. Tes integrasi membuka salinan PDF dan D
 
 ## Status verifikasi di lingkungan pengerjaan
 
-Uji Java parser dan kasus penolakan, pemeriksaan Dart mandiri serta pemeriksaan isi PDF sintetis sudah dijalankan. Akses cache Flutter dan Pub, Android SDK, dan jaringan dibatasi. Kompiler Kotlin dengan classpath parsial Android Studio tidak memiliki OpenableColumns dan LifecycleOwner. Dependensi belum terselesaikan, pubspec.lock masih dari template, font belum terunduh, dan APK belum dihasilkan. Analisis Flutter penuh, tes widget, integrasi, performa, perbandingan visual dan uji pengguna belum terverifikasi.
+Uji Java parser dan kasus penolakan, pemeriksaan Dart mandiri serta pemeriksaan isi PDF sintetis sudah dijalankan. Akses cache Flutter dan Pub, Android SDK, dan jaringan dibatasi. Kompiler Kotlin dengan classpath parsial Android Studio tidak memiliki OpenableColumns dan LifecycleOwner. Dependensi dan font perlu disiapkan saat build. Analisis Flutter penuh, tes widget, integrasi, performa, perbandingan visual dan uji pengguna belum terverifikasi.
+
+
+### Hasil verifikasi pemindai v2.1
+
+- Dart 3.14.2 berhasil memformat berkas. Analisis mandiri model halaman, penulis PDF, skrip model dan pemeriksaan ekspor selesai tanpa temuan. Pemeriksaan regresi `tool/check.dart` lulus.
+- Uji tiga halaman menggunakan font Vera lokal sebagai pengganti Inter dalam fixture. PDFium dan pypdf mengekstrak RINJANI39, MERAPI18 dengan Rute 19, lalu BROMO28. PDFium memverifikasi posisi karakter pertama, nol karakter pada PDF gambar dan kesamaan piksel kedua ekspor. Gambar asli tetap memperlihatkan MERAPI17 dan Rute 18. Uji memakai transkripsi sintetis.
+- Kompilasi dan uji Kotlin mandiri LineDetector lulus untuk gambar kosong, garis horizontal, dua baris lurus serta kemiringan positif dan negatif. Uji hitungan CER dengan data buatan menghasilkan 6 kesalahan dari 10 karakter, termasuk satu halaman kosong.
+- Lingkungan kerja menolak akses tulis ke lockfile Flutter dan akses cache Pub serta SDK Android. Unduhan model dari Hugging Face dan akses Maven gagal. Kompilasi Kotlin parsial belum menemukan ML Kit dan ONNX Runtime. APK v2.1 belum dihasilkan. Analisis Flutter penuh, tes widget, integrasi Android, izin kamera, pemasangan offline, pengukuran CER nyata, waktu, RAM dan ukuran APK masih tertunda. S01?S08 dan H01?H06 belum dinyatakan lulus.

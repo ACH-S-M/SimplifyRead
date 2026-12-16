@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : FlutterActivity() {
+    private val scanner by lazy { ScannerBridge(this) }
     private val worker = Executors.newSingleThreadExecutor()
     private val token = AtomicInteger()
     private var picker: MethodChannel.Result? = null
@@ -25,6 +26,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "baca/scanner").setMethodCallHandler(scanner)
         MethodChannel(engine.dartExecutor.binaryMessenger, "baca/storage").setMethodCallHandler { call, result ->
             when (call.method) {
                 "root" -> result.success(root.absolutePath)
@@ -104,6 +106,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(code: Int, status: Int, data: Intent?) {
         super.onActivityResult(code, status, data)
+        scanner.onResult(code, status, data)
         if (code != 8201) return
         val result = picker ?: return
         picker = null
@@ -158,6 +161,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        scanner.close()
         token.incrementAndGet()
         worker.shutdownNow()
         super.onDestroy()
