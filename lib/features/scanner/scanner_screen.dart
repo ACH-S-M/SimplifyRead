@@ -1,15 +1,15 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 import '../../library/local_repository.dart';
-import 'scan_page.dart';
-import 'scanner_cubit.dart';
 import 'editor.dart';
 import 'review.dart';
+import 'scan_page.dart';
+import 'scanner_cubit.dart';
 
 String defaultScanName(DateTime now) {
   String two(int n) => n.toString().padLeft(2, '0');
@@ -80,8 +80,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
           'Buang draf?',
           'Foto dan koreksi dalam draf akan dihapus.',
           'Buang',
-        ))
+        )) {
       return;
+    }
     if (mounted) Navigator.pop(context);
   }
 
@@ -131,11 +132,35 @@ class _ScannerScreenState extends State<ScannerScreen> {
             'Pilih foto dari galeri perangkat.',
             'Galeri',
           ) &&
-          mounted)
+          mounted) {
         await source('gallery', index);
+      }
       return;
     }
     if (ok && count > 0) await edit(first, replacement: replacement);
+  }
+
+  void showRetakeSheet(int index) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Wrap(
+            children: [
+              for (final type in ['camera', 'gallery'])
+                ListTile(
+                  title: Text(type == 'camera' ? 'Kamera' : 'Galeri'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    source(type, index);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<bool> discard(ScanPage page) async =>
@@ -147,14 +172,29 @@ class _ScannerScreenState extends State<ScannerScreen> {
       );
 
   Future<void> edit(int i, {ScanPage? replacement}) async {
-    if (replacement == null && !await discard(pages[i]) || !mounted) return;
-    final page = await Navigator.push<ScanPage>(
+    if (!mounted) return;
+    final outcome = await Navigator.push<ScanEditorOutcome>(
       context,
       MaterialPageRoute(
         builder: (_) => ScanEditor(replacement ?? pages[i], scan),
       ),
     );
-    if (page != null && mounted) setState(() => pages[i] = page);
+    if (!mounted || outcome == null) return;
+    if (outcome.retake) {
+      showRetakeSheet(i);
+      return;
+    }
+    if (outcome.page != null) {
+      if (replacement == null &&
+          !outcome.page!.inheritReview(pages[i]) &&
+          !await discard(pages[i])) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        pages[i] = outcome.page!;
+      });
+    }
   }
 
   Future<void> quality(Quality value) async {
@@ -164,13 +204,20 @@ class _ScannerScreenState extends State<ScannerScreen> {
           'Ubah resolusi?',
           'OCR semua halaman akan diulang dan koreksi akan hilang.',
           'Ubah',
-        ))
+        )) {
       return;
+    }
     scan.qualityChanged(value);
   }
 
   Future<void> read({int? only}) async {
     if (only != null && !await discard(pages[only])) return;
+    for (final i
+        in only == null ? List.generate(pages.length, (i) => i) : [only]) {
+      if (!pages[i].cornersAmbiguous) continue;
+      await edit(i);
+      if (!mounted || pages[i].cornersAmbiguous) return;
+    }
     final success = await run('Menyiapkan halaman…', () async {
       try {
         for (final p in only == null ? pages : [pages[only]]) {
@@ -190,21 +237,33 @@ class _ScannerScreenState extends State<ScannerScreen> {
   }
 
   Future<void> review(int index) async {
-    await Navigator.push<void>(
+    final outcome = await Navigator.push<ReviewOutcome>(
       context,
       MaterialPageRoute(builder: (_) => ReviewPage(pages[index], index + 1)),
     );
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (outcome?.retake == true) {
+      showRetakeSheet(index);
+    }
   }
 
-  int get withText => pages.where((p) => p.text.isNotEmpty).length;
+  int get withText => pages.where((p) => p.finalText.isNotEmpty).length;
   int get pending =>
       pages.expand((p) => p.parts).where((p) => p.pending).length;
   int get skipped =>
       pages.expand((p) => p.parts).where((p) => p.skipped).length;
-  String get summary => scan.enabled
-      ? '$withText dari ${pages.length} halaman berteks · $pending baris belum diperiksa · $skipped dilewati'
-      : '${pages.length} halaman · PDF gambar';
+  int get riskyPages => pages.where((p) => p.hasRisk).length;
+  String get summary {
+    if (!scan.enabled) return '${pages.length} halaman · PDF gambar';
+    final parts = [
+      '$withText dari ${pages.length} halaman berteks',
+      '$pending perlu diperiksa',
+      '$skipped dilewati',
+      if (riskyPages > 0) '$riskyPages halaman kurang jelas',
+    ];
+    return parts.join(' · ');
+  }
 
   Future<void> save() async {
     var title = name.text
@@ -224,8 +283,16 @@ class _ScannerScreenState extends State<ScannerScreen> {
     if (scan.enabled &&
         (withText < pages.length ||
             pending + skipped > 0 ||
+            riskyPages > 0 ||
             pages.any((p) => p.status == Recognition.failed))) {
-      if (!await confirm('Lanjutkan ekspor?', summary, 'Simpan PDF')) return;
+      if (!await confirm(
+        'Lanjutkan ekspor?',
+        'Hasil parsial · $summary'
+            '${pending > 0 ? '\nBagian yang belum dikonfirmasi hanya disimpan sebagai gambar.' : ''}',
+        'Simpan PDF',
+      )) {
+        return;
+      }
     }
     await run('Membuat PDF…', () async {
       saved = await scan.export(title);
@@ -263,6 +330,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   Widget card(int i) {
     final p = pages[i];
+    final reviewCount = p.parts.where((s) => s.pending).length;
     final status = switch (p.status) {
       Recognition.pending => 'Belum diproses',
       Recognition.empty => 'Teks tidak ditemukan',
@@ -270,7 +338,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
       Recognition.ready =>
         p.text.isEmpty
             ? 'Tanpa teks'
-            : '${p.parts.where((s) => s.pending).length} baris perlu diperiksa',
+            : reviewCount > 0
+            ? '$reviewCount bagian perlu diperiksa'
+            : 'Siap diekspor',
     };
     return Card(
       key: ValueKey(p.id),
@@ -281,12 +351,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
             Row(
               children: [
                 InkWell(
-                  onTap: () => showDialog(
+                  onTap: () => showDialog<void>(
                     context: context,
                     builder: (context) => Dialog(
                       child: InteractiveViewer(
                         maxScale: 8,
-                        child: Image.file(File(p.raster ?? p.preview)),
+                        child: Image.file(
+                          File(p.raster ?? p.preview),
+                          filterQuality: p.binaryRaster == true
+                              ? FilterQuality.none
+                              : FilterQuality.medium,
+                        ),
                       ),
                     ),
                   ),
@@ -306,7 +381,16 @@ class _ScannerScreenState extends State<ScannerScreen> {
                         'Halaman ${i + 1}',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
+                      Text('Bayangan: ${p.shadowMode.label}'),
+                      if (p.cornersAmbiguous) const Text('Periksa tepi kertas'),
+                      if (p.locked.isNotEmpty)
+                        Text('${p.locked.length} area asli terkunci'),
                       if (scan.enabled) Text('${p.mode.label} · $status'),
+                      if (p.hasRisk)
+                        Text(
+                          'Tulisan di bagian ini kurang jelas',
+                          style: TextStyle(color: Colors.amber.shade900),
+                        ),
                       if (exporting && scan.enabled && p.text.isNotEmpty)
                         Text(
                           p.text,
@@ -349,28 +433,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
                   ),
                   IconButton(
                     tooltip: 'Ganti foto',
-                    onPressed: () => showModalBottomSheet(
-                      context: context,
-                      builder: (context) => SafeArea(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Wrap(
-                            children: [
-                              for (final type in ['camera', 'gallery'])
-                                ListTile(
-                                  title: Text(
-                                    type == 'camera' ? 'Kamera' : 'Galeri',
-                                  ),
-                                  onTap: () {
-                                    Navigator.pop(context);
-                                    source(type, i);
-                                  },
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+                    onPressed: () => showRetakeSheet(i),
                     icon: const Icon(Icons.swap_horiz),
                   ),
                   IconButton(
@@ -381,8 +444,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
                             'Foto akan dikeluarkan dari draf.',
                             'Hapus',
                           ) &&
-                          mounted)
+                          mounted) {
                         setState(() => pages.removeAt(i));
+                      }
                     },
                     icon: const Icon(Icons.delete_outline),
                   ),
@@ -397,6 +461,11 @@ class _ScannerScreenState extends State<ScannerScreen> {
                     child: const Text('Ulangi OCR'),
                   ),
                 ],
+                if (exporting && p.hasRisk)
+                  TextButton(
+                    onPressed: () => showRetakeSheet(i),
+                    child: const Text('Foto ulang'),
+                  ),
               ],
             ),
           ],
@@ -410,7 +479,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Kenali teks (OCR)'),
-        subtitle: const Text('Pilih mode per halaman di editor'),
+        subtitle: const Text(
+          'OCR dan PDF hitam putih. Matikan OCR untuk gambar berwarna.',
+        ),
         value: scan.enabled,
         onChanged: (v) => setState(() => scan.enabled = v),
       ),
@@ -432,7 +503,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
   );
 
   Widget content() {
-    if (scan.busy != null)
+    if (scan.busy != null) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -450,7 +521,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
           ],
         ),
       );
-    if (saved != null)
+    }
+    if (saved != null) {
       return ListView(
         padding: const EdgeInsets.all(24),
         children: [
@@ -480,7 +552,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
           ),
         ],
       );
-    if (pages.isEmpty)
+    }
+    if (pages.isEmpty) {
       return Center(
         child: SingleChildScrollView(
           child: Column(
@@ -503,6 +576,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
           ),
         ),
       );
+    }
     return Column(
       children: [
         Expanded(
@@ -525,6 +599,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
                           ),
                       ],
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Sertakan lapisan teks PDF'),
+                      subtitle: const Text(
+                        'Matikan untuk menyimpan gambar saja',
+                      ),
+                      value: scan.enabled,
+                      onChanged: pages.every((p) => p.binaryRaster != false)
+                          ? (v) => setState(() => scan.enabled = v)
+                          : null,
+                    ),
                     Text(summary),
                     for (int i = 0; i < pages.length; i++) card(i),
                   ],
@@ -546,7 +631,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
               onPressed: exporting ? save : () => read(),
               child: Text(
                 exporting
-                    ? 'Simpan PDF'
+                    ? (scan.enabled ? 'Simpan PDF' : 'Simpan gambar saja')
                     : scan.enabled
                     ? 'Proses OCR & tinjau'
                     : 'Pratinjau PDF',

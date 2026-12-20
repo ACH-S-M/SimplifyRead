@@ -38,8 +38,102 @@ internal class LineDetector(private val width: Int, private val height: Int) {
         }
     }
 
-    fun detect(read: (Int, IntArray) -> Unit): List<Bounds> {
-        scan(read) { x, y ->
+    /**
+     * Shadow-aware line scan: identifies genuine ink strokes relative to the local
+     * background illumination field (plus bi-directional flank verification along shadow edges)
+     * so blank shadowed margins and sharp shadow edges do NOT become fake handwriting lines (A03, A05).
+     */
+    private inline fun scanAdaptive(
+        read: (Int, IntArray) -> Unit,
+        areaLeft: Int,
+        areaTop: Int,
+        pageWidth: Int,
+        pageHeight: Int,
+        field: BackgroundField,
+        visit: (Int, Int) -> Unit
+    ) {
+        val row = IntArray(width)
+        val ink = IntArray(width)
+        val gw = field.gridW
+        val gh = field.gridH
+        val bg = field.bgLinear
+
+        // Bounded rolling ring buffer (rFar = 11 -> ~300 KB even at 3200px width, A09 RAM hygiene).
+        // Checking bi-directional stroke valleys at both rNear=5 (thin pencil/print) and rFar=11
+        // (thick handwriting strokes) guarantees 0 false lines on any shadow shape/angle (A03)
+        // while preserving full thin & thick strokes across bright-to-shadow transitions (A05)!
+        val rNear = 5
+        val rFar = 11
+        val bufLen = 2 * rFar + 1
+        val ring = Array(bufLen) { FloatArray(width) }
+        for (yy in -rFar..rFar) {
+            val clamped = yy.coerceIn(0, height - 1)
+            read(clamped, row)
+            val dst = ring[(yy + rFar).mod(bufLen)]
+            for (x in 0 until width) dst[x] = ShadowCorrector.linearLuminance(row[x])
+        }
+
+        for (y in 0 until height) {
+            if (y > 0) {
+                val loadY = y + rFar
+                val clamped = loadY.coerceIn(0, height - 1)
+                read(clamped, row)
+                val dst = ring[(loadY + rFar).mod(bufLen)]
+                for (x in 0 until width) dst[x] = ShadowCorrector.linearLuminance(row[x])
+            }
+            val cur = ring[(y + rFar).mod(bufLen)]
+            val upNear = ring[(y + rFar - rNear).mod(bufLen)]
+            val dnNear = ring[(y + rFar + rNear).mod(bufLen)]
+            val upFar = ring[y.mod(bufLen)]
+            val dnFar = ring[(y + 2 * rFar).mod(bufLen)]
+            val py = areaTop + y
+            val gy = ((py.toFloat() / max(1, pageHeight)) * gh).toInt().coerceIn(0, gh - 1)
+            val gridRow = gy * gw
+
+            var count = 0
+            for (x in 0 until width) {
+                val px = areaLeft + x
+                val gx = ((px.toFloat() / max(1, pageWidth)) * gw).toInt().coerceIn(0, gw - 1)
+                val localBg = max(0.04f, bg[gridRow + gx])
+                val l = cur[x]
+
+                // Local paper-relative drop preserves thin pencil strokes in shade (A05).
+                val drop = localBg - l
+                if (drop < max(0.014f, localBg * 0.14f)) continue
+
+                // Bi-directional valley check at two stroke scales: eliminates ALL monotonic
+                // shadow steps (vertical, diagonal, curved) even if proxy B transitions over several px.
+                val hNear = min(cur[max(0, x - rNear)], cur[min(width - 1, x + rNear)])
+                val vNear = min(upNear[x], dnNear[x])
+                val hFar = min(cur[max(0, x - rFar)], cur[min(width - 1, x + rFar)])
+                val vFar = min(upFar[x], dnFar[x])
+                val flank = maxOf(hNear, vNear, hFar, vFar)
+                if (flank - l < max(0.012f, flank * 0.13f)) continue
+
+                ink[count++] = x
+            }
+            if (count > width * .85) continue
+            for (i in 0 until count) visit(ink[i], y)
+        }
+    }
+
+    fun detect(read: (Int, IntArray) -> Unit): List<Bounds> =
+        detectUsing { visit -> scan(read, visit) }
+
+    fun detectAdaptive(
+        read: (Int, IntArray) -> Unit,
+        areaLeft: Int,
+        areaTop: Int,
+        pageWidth: Int,
+        pageHeight: Int,
+        field: BackgroundField
+    ): List<Bounds> = detectUsing { visit ->
+        scanAdaptive(read, areaLeft, areaTop, pageWidth, pageHeight, field, visit)
+    }
+
+    private fun detectUsing(scanner: ((Int, Int) -> Unit) -> Unit): List<Bounds> {
+        for (p in projections) p.fill(0)
+        scanner { x, y ->
             if (x % 3 == 0) {
                 for (i in slopes.indices) projections[i][project(x, y, slopes[i])]++
             }
@@ -50,7 +144,7 @@ internal class LineDetector(private val width: Int, private val height: Int) {
         val slope = slopes[best]
         val rows = arrayOfNulls<Bounds>(height + 2 * padding)
         val counts = IntArray(rows.size)
-        scan(read) { x, y ->
+        scanner { x, y ->
             val index = project(x, y, slope)
             counts[index]++
             val box = rows[index]

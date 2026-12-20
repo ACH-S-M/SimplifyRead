@@ -150,16 +150,24 @@ class PdfExportService {
           '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${_n(p.width)} ${_n(p.height)}] '
           '/Resources << /XObject << /I ${id + 1} 0 R >> $resource >> /Contents ${id + 2} 0 R >>',
         );
+        final rgb = page.rgb;
+        final binary = page.binaryRaster == true;
+        if (rgb == null && (binary || page.raster!.endsWith('.png'))) {
+          throw StateError('Pratinjau belum diproses untuk ekspor.');
+        }
+        final samples = binary
+            ? '/ColorSpace /DeviceGray /BitsPerComponent 1 /Interpolate false'
+            : '/ColorSpace /DeviceRGB /BitsPerComponent 8';
         object(
           '/Type /XObject /Subtype /Image /Width ${page.w} /Height ${page.h} '
-          '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode',
-          File(page.raster!).readAsBytesSync(),
+          '$samples /Filter /${rgb == null ? 'DCTDecode' : 'FlateDecode'}',
+          File(rgb ?? page.raster!).readAsBytesSync(),
         );
         final content = StringBuffer(
           'q ${_n(page.w * p.scale)} 0 0 ${_n(page.h * p.scale)} ${_n(p.dx)} ${_n(p.dy)} cm /I Do Q\n',
         );
         if (font != null) {
-          final visible = page.parts.where((s) => s.text.isNotEmpty).toList();
+          final visible = page.finalParts.toList();
           for (final (index, part) in visible.indexed) {
             final next = index + 1 < visible.length ? visible[index + 1] : null;
             final space =

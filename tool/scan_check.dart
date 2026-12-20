@@ -19,6 +19,7 @@ void main(List<String> args) {
   page.parts.first.correction = 'MERAPI18';
   page.parts.add(
     Segment(const Box(80, 220, 310, 260), 'Rute 18', hand: true)
+      ..confirmed = true
       ..correction = 'Rute 19',
   );
   page.parts.add(

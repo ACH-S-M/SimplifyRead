@@ -1,9 +1,14 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'scan_page.dart';
+
+class ReviewOutcome {
+  const ReviewOutcome({this.retake = false});
+  final bool retake;
+}
 
 class ReviewPage extends StatefulWidget {
   const ReviewPage(this.page, this.number, {super.key});
@@ -15,13 +20,16 @@ class ReviewPage extends StatefulWidget {
 
 class _ReviewPageState extends State<ReviewPage> {
   ScanPage get page => widget.page;
+  final fieldVersions = <Object, int>{};
 
-  Widget crop(Box box) {
+  Widget crop(Box box, {bool original = false}) {
+    final safeW = box.width <= 0 ? 1.0 : box.width;
+    final safeH = box.height <= 0 ? 1.0 : box.height;
     return AspectRatio(
-      aspectRatio: box.width / box.height,
+      aspectRatio: (safeW / safeH).clamp(0.4, 16.0),
       child: LayoutBuilder(
         builder: (context, size) {
-          final scale = size.maxWidth / box.width;
+          final scale = size.maxWidth / safeW;
           return ClipRect(
             child: Stack(
               children: [
@@ -30,12 +38,38 @@ class _ReviewPageState extends State<ReviewPage> {
                   top: -box.top * scale,
                   width: page.w * scale,
                   height: page.h * scale,
-                  child: Image.file(File(page.raster!), fit: BoxFit.fill),
+                  child: Image.file(
+                    File(
+                      original
+                          ? page.workingSource!
+                          : page.raster ?? page.workingSource ?? page.preview,
+                    ),
+                    fit: BoxFit.fill,
+                    filterQuality: original
+                        ? FilterQuality.medium
+                        : FilterQuality.none,
+                  ),
                 ),
               ],
             ),
           );
         },
+      ),
+    );
+  }
+
+  void openPageZoom() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        insetPadding: const EdgeInsets.all(12),
+        child: InteractiveViewer(
+          maxScale: 8,
+          child: Image.file(
+            File(page.raster ?? page.workingSource ?? page.preview),
+            filterQuality: FilterQuality.none,
+          ),
+        ),
       ),
     );
   }
@@ -93,6 +127,12 @@ class _ReviewPageState extends State<ReviewPage> {
 
   Widget item(int index) {
     final part = page.parts[index];
+    final showStatus = part.reviewRequired || part.skipped;
+    final statusLabel = part.skipped
+        ? 'Dihapus dari teks (piksel foto utuh)'
+        : part.confirmed
+        ? 'Dikonfirmasi'
+        : 'Perlu diperiksa';
     return Card(
       key: ObjectKey(part.id),
       child: Padding(
@@ -100,18 +140,22 @@ class _ReviewPageState extends State<ReviewPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (part.hand) ...[
+            if (showStatus) ...[
               Text(
-                part.skipped
-                    ? 'Dilewati'
-                    : part.confirmed
-                    ? 'Dikonfirmasi'
-                    : 'Perlu diperiksa',
+                part.note != null && !part.skipped && !part.confirmed
+                    ? '$statusLabel · ${part.note}'
+                    : statusLabel,
                 style: Theme.of(context).textTheme.labelLarge,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
+            ],
+            // PRD §3.5: Tampilkan potongan gambar saat pengguna meninjau kata atau baris.
+            if (page.w > 0 &&
+                page.h > 0 &&
+                part.box.width > 0 &&
+                part.box.height > 0) ...[
               InkWell(
-                onTap: () => showDialog(
+                onTap: () => showDialog<void>(
                   context: context,
                   builder: (context) => Dialog(
                     child: InteractiveViewer(
@@ -121,12 +165,45 @@ class _ReviewPageState extends State<ReviewPage> {
                   ),
                 ),
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 160),
+                  constraints: BoxConstraints(maxHeight: part.hand ? 160 : 72),
                   child: Center(child: crop(part.box)),
                 ),
               ),
+              const SizedBox(height: 8),
+            ],
+            if (part.alternative != null && !part.skipped) ...[
+              if (page.workingSource != null && page.w > 0)
+                Row(
+                  children: [
+                    for (final original in [true, false])
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Text(original ? 'Asli' : 'Hasil'),
+                            crop(part.box, original: original),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final value in [part.raw, part.alternative!])
+                    ActionChip(
+                      label: Text(value),
+                      onPressed: () => setState(() {
+                        fieldVersions[part.id] =
+                            (fieldVersions[part.id] ?? 0) + 1;
+                        part.correction = value;
+                        part.confirmed = true;
+                      }),
+                    ),
+                ],
+              ),
             ],
             TextFormField(
+              key: ValueKey(fieldVersions[part.id] ?? 0),
               initialValue: part.correction ?? part.raw,
               enabled: !part.skipped,
               decoration: InputDecoration(
@@ -139,9 +216,9 @@ class _ReviewPageState extends State<ReviewPage> {
                 part.confirmed = false;
               }),
             ),
-            if (part.hand)
-              Wrap(
-                children: [
+            Wrap(
+              children: [
+                if (part.reviewRequired)
                   TextButton(
                     onPressed: part.skipped || part.text.isEmpty
                         ? null
@@ -149,13 +226,21 @@ class _ReviewPageState extends State<ReviewPage> {
                               setState(() => part.confirmed = !part.confirmed),
                     child: Text(part.confirmed ? 'Tinjau lagi' : 'Konfirmasi'),
                   ),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      part.skipped = !part.skipped;
-                      part.confirmed = false;
-                    }),
-                    child: Text(part.skipped ? 'Pulihkan' : 'Lewati'),
+                // PRD §3.5 & B06: Izinkan menghapus hasil palsu tanpa menghapus piksel foto.
+                TextButton(
+                  onPressed: () => setState(() {
+                    part.skipped = !part.skipped;
+                    part.confirmed = false;
+                  }),
+                  child: Text(
+                    part.skipped
+                        ? 'Pulihkan'
+                        : part.hand
+                        ? 'Lewati'
+                        : 'Hapus hasil',
                   ),
+                ),
+                if (part.hand) ...[
                   TextButton(
                     onPressed: () => split(index),
                     child: const Text('Pisah'),
@@ -184,7 +269,8 @@ class _ReviewPageState extends State<ReviewPage> {
                             }),
                     ),
                 ],
-              ),
+              ],
+            ),
           ],
         ),
       ),
@@ -199,14 +285,15 @@ class _ReviewPageState extends State<ReviewPage> {
         IconButton(
           tooltip: 'Salin teks',
           icon: const Icon(Icons.copy),
-          onPressed: page.text.isEmpty
+          onPressed: page.finalText.isEmpty
               ? null
               : () async {
-                  await Clipboard.setData(ClipboardData(text: page.text));
-                  if (context.mounted)
+                  await Clipboard.setData(ClipboardData(text: page.finalText));
+                  if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('Teks disalin')),
                     );
+                  }
                 },
         ),
       ],
@@ -215,16 +302,57 @@ class _ReviewPageState extends State<ReviewPage> {
       padding: const EdgeInsets.all(12),
       itemCount: page.parts.length + 1,
       itemBuilder: (context, i) {
-        if (i == 0)
+        if (i == 0) {
           return Column(
             children: [
               SizedBox(
                 height: 180,
                 child: InteractiveViewer(
                   maxScale: 8,
-                  child: Image.file(File(page.raster!)),
+                  child: Image.file(
+                    File(page.raster ?? page.workingSource ?? page.preview),
+                    filterQuality: FilterQuality.none,
+                  ),
                 ),
               ),
+              if (page.hasRisk)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withAlpha(40),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.amber.shade700),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Tulisan di bagian ini kurang jelas',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: openPageZoom,
+                            icon: const Icon(Icons.zoom_in),
+                            label: const Text('Perbesar'),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => Navigator.pop(
+                              context,
+                              const ReviewOutcome(retake: true),
+                            ),
+                            icon: const Icon(Icons.photo_camera_outlined),
+                            label: const Text('Foto ulang'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               if (page.status == Recognition.failed &&
                   page.mode == ScanMode.print)
                 const Text(
@@ -239,6 +367,7 @@ class _ReviewPageState extends State<ReviewPage> {
                 const Text('Teks tidak ditemukan.'),
             ],
           );
+        }
         return item(i - 1);
       },
     ),

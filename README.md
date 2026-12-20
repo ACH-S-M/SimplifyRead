@@ -49,6 +49,37 @@ Di Beranda pilih **Pindai** dan ambil foto atau pilih beberapa JPG/PNG. Geser su
 - `tool/build.ps1` menjalankan `dart tool/trocr.dart` untuk menyiapkan [TrOCR small handwritten ONNX](https://huggingface.co/Xenova/trocr-small-handwritten/tree/9ef961fec33b56615026fbe77b9da68d6237cddb/onnx) sebelum build. Repositori konversi berlabel MIT. Encoder dan decoder kuantisasi sekitar 63 MB sebelum pengemasan. [ONNX Runtime Android 1.22.0](https://onnxruntime.ai/docs/get-started/with-java.html) memproses setiap baris secara lokal dengan padding persegi, normalisasi dari konfigurasi dan decoding greedy maksimal 96 token. Aset model, konfigurasi dan kosakata disiapkan di `android/app/src/main/assets/trocr/`, yang dikecualikan dari Git. Build langsung tanpa persiapan aset dapat menghasilkan kegagalan HTR. Jika gagal, periksa pesan di kartu, coba lagi, ketik manual atau ekspor gambar. Validasi lisensi redistribusi model asal, kesetaraan tokenizer dan akurasi terhadap model referensi masih tertunda.
 - Penulis PDF Dart memakai font TrueType tertanam, Identity-H, ToUnicode dan mode teks 3. PDF memakai A4 atau 150 dpi. Setelah memeriksa jumlah halaman, aplikasi mengimpor file sementara lewat jalur SHA-256 yang sama dengan pembaca. Draf dipertahankan saat proses dibatalkan dalam sesi. Pemulihan draf setelah mulai ulang dan ekspor TXT merupakan P1.
 
+## Pemindai Tahan Bayangan v2.2 (PRD-OCR-Anti-Bayangan)
+
+- **Deteksi 4 sudut tahan bayangan (`PageBoundaryDetector.kt`)**: membandingkan kandidat poligon dari pratinjau asli dan salinan beriluminasi rata, menyertakan seluruh bingkai sebagai opsi aman, mengisi lubang bayangan internal agar bayangan ponsel di tengah kertas tidak dipilih sebagai batas halaman (A01), menilai dukungan tepi, konsistensi sudut, kontras batas, dan indikasi teks terpotong. Bila ambigu, editor menampilkan bingkai lebih luas dengan peringatan **Periksa tepi kertas** serta **pembesar (loupe)** saat menggeser sudut.
+- **Pemisahan pencahayaan dari isi (`ShadowCorrector.kt`)**: mengestimasi latar lokal `B` multi-skala pada salinan kecil tanpa sampel tinta gelap, warna pekat/stempel/stabilo, atau header gelap bertuliskan putih; membandingkan *directional morphological closing* dan filter latar *range-weighted*, lalu menerapkan `Yhasil = clamp(Y × clamp(T / max(B, ε), 1, G), 0, 1)` pada luminansi linear 0–1 dengan *joint-bilateral upsampling* dua arah agar tepi bayangan tajam tidak meninggalkan pita gelap atau karakter palsu.
+- Saat **Kenali teks (OCR)** aktif, aplikasi menghasilkan pratinjau dan masukan pengenalan hitam putih. `PaperContrast.kt` membandingkan tinta dengan latar setempat, termasuk ketika koreksi bayangan Mati. PDF menyimpan piksel 1 bit per sampel tanpa kompresi JPEG. Foto asli tetap tersedia untuk membandingkan dan memulihkan tulisan. Nonaktifkan OCR sebelum pemrosesan untuk membuat PDF gambar berwarna.
+- **Kontrol pengguna & penjagaan hasil meragukan (`StrokeGuard.kt`, `OcrQualityGuard.kt`)**: kontrol **Kurangi bayangan** per halaman (`Mati`, `Otomatis`, `Ringan`, `Kuat`), tekan-tahan / tombol **Lihat sumber** untuk perbandingan sebelum–sesudah, **Pulihkan sumber**, pembatalan native lewat `cancel`, fallback otomatis ke `Ringan` bila goresan tipis pudar, perbandingan versi normal vs ringan pada tepi bayangan, peringatan **Tulisan di bagian ini kurang jelas** (`Perbesar` & `Foto ulang`), serta tampilan crop dan **Hapus hasil** palsu untuk kata cetak maupun baris tulisan tangan tanpa menghapus piksel foto.
+- **Gerbang rilis (§6)**: `defaultShadowMode` dipertahankan pada `ShadowMode.off` (**Mati**) sampai evaluasi dataset berpasangan (`tool/eval_shadow.py`) memenuhi seluruh target §6. Tampilan inspeksi debug lokal (poligon, estimasi latar, peta bayangan, masukan OCR) hanya aktif di build debug (`kDebugMode` / `FLAG_DEBUGGABLE`) dan nonaktif total di build rilis.
+
+### Pemeriksaan pemindaian & evaluasi anti-bayangan
+
+Jalankan uji algoritma Kotlin anti-bayangan A01–A07 (dan regresi `PaperContrastTest`, `LineDetectorTest`):
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+& 'C:\Program Files\Android\Android Studio\plugins\Kotlin\kotlinc\bin\kotlinc.bat' `
+  android/app/src/main/kotlin/com/example/readlyynes/PaperContrast.kt `
+  android/app/src/main/kotlin/com/example/readlyynes/ShadowCorrector.kt `
+  android/app/src/main/kotlin/com/example/readlyynes/PageBoundaryDetector.kt `
+  android/app/src/main/kotlin/com/example/readlyynes/StrokeGuard.kt `
+  android/app/src/main/kotlin/com/example/readlyynes/OcrQualityGuard.kt `
+  android/app/src/main/kotlin/com/example/readlyynes/LineDetector.kt `
+  tool/AntiShadowTest.kt -include-runtime -d build/kotlin_test/antishadow.jar
+& "$env:JAVA_HOME\bin\java.exe" '-Djava.awt.headless=true' -jar build/kotlin_test/antishadow.jar
+```
+
+Untuk evaluasi dataset berpasangan §6 (60 halaman / 300 foto, mode `off` vs `auto`) dan keputusan gerbang rilis, jalankan:
+
+```powershell
+python tool/eval_shadow.py dataset.jsonl
+```
+
 ### Pemeriksaan pemindaian
 
 Jalankan `python tool/scan_fixtures.py assets/fonts/Inter.ttf` dengan Pillow, pypdfium2 dan Dart pada PATH. Argumen kedua opsional adalah path dart.exe. Fixture berada di `build/scan/`. Skrip memeriksa ekspor dengan transkripsi sintetis, termasuk koreksi kosong, urutan, posisi, ekstraksi dan kecocokan piksel. Uji detektor terpisah menggunakan `kotlinc android/app/src/main/kotlin/com/example/readlyynes/LineDetector.kt tool/LineDetectorTest.kt -include-runtime -d build/lines.jar` lalu `java -jar build/lines.jar`.
@@ -87,3 +118,10 @@ Uji Java parser dan kasus penolakan, pemeriksaan Dart mandiri serta pemeriksaan 
 - Uji tiga halaman menggunakan font Vera lokal sebagai pengganti Inter dalam fixture. PDFium dan pypdf mengekstrak RINJANI39, MERAPI18 dengan Rute 19, lalu BROMO28. PDFium memverifikasi posisi karakter pertama, nol karakter pada PDF gambar dan kesamaan piksel kedua ekspor. Gambar asli tetap memperlihatkan MERAPI17 dan Rute 18. Uji memakai transkripsi sintetis.
 - Kompilasi dan uji Kotlin mandiri LineDetector lulus untuk gambar kosong, garis horizontal, dua baris lurus serta kemiringan positif dan negatif. Uji hitungan CER dengan data buatan menghasilkan 6 kesalahan dari 10 karakter, termasuk satu halaman kosong.
 - Lingkungan kerja menolak akses tulis ke lockfile Flutter dan akses cache Pub serta SDK Android. Unduhan model dari Hugging Face dan akses Maven gagal. Kompilasi Kotlin parsial belum menemukan ML Kit dan ONNX Runtime. APK v2.1 belum dihasilkan. Analisis Flutter penuh, tes widget, integrasi Android, izin kamera, pemasangan offline, pengukuran CER nyata, waktu, RAM dan ukuran APK masih tertunda. S01?S08 dan H01?H06 belum dinyatakan lulus.
+
+### Hasil verifikasi anti-bayangan v2.2
+
+- **Uji algoritma Kotlin mandiri (`tool/AntiShadowTest.kt`)**: lulus penuh untuk A01 (`pageIoU=1.000`, `shadowIoU=0.269`), A02 (`pageIoU=1.000`, teks meja terpotong di luar batas), A03 (0 baris palsu & 0 karakter palsu pada bayangan tajam vertikal, diagonal, dan sudut cekung ponsel), A04 (`100%` tinta `"10.0.0.0/24"` dalam bayangan terjaga, konflik normal vs ringan ditandai `Perlu diperiksa`, margin kosong bebas karakter palsu), A05 (`100%` goresan pensil tipis terjaga pada `PDF_COLOR` & `HTR_GRAY`, `LineDetector` menangkap seluruh baris lintas terang–teduh), A06 (header gelap `meanLin=0.026` tidak diputihkan, stempel biru & stabilo kuning terjaga), A07 (blok gelap total & pantulan putih terdeteksi sebagai `RiskBox`), mode `Mati` bit-identik, delta foto terang `0.000`, dan waktu pratinjau `1280×960` median `513 ms` / maks `724 ms` (`< 1000 ms`).
+- **Uji regresi**: `tool/PaperContrastTest.kt`, `tool/LineDetectorTest.kt`, `tool/FixtureTest.java`, `tool/check.dart`, dan `tool/scan_shadow_check.dart` (termasuk gerbang rilis `defaultShadowMode == ShadowMode.off`, hapus hasil cetak palsu tanpa mengubah piksel, invalidasi A08 `Kuat -> Mati`, dan overlay PDF) seluruhnya lulus.
+- **Analisis & build Android**: `flutter analyze` bebas error dan warning pada seluruh berkas pemindai; `flutter build apk --debug` berhasil menghasilkan `build/app/outputs/flutter-apk/app-debug.apk`.
+- **Belum terverifikasi di lingkungan ini**: `flutter test` di host Windows tertahan hook native `pdfium_dart` karena Visual Studio C++ build tools (`windows_x64`) belum terpasang di mesin host; pengujian perangkat nyata / emulator Android (`integration_test/scanner_test.dart`, 10 foto 12 MP di RAM 4 GB A09, evaluasi 300 foto nyata dengan `tool/eval_shadow.py` + `python`) belum dijalankan sehingga default tetap dipertahankan pada **Mati** sesuai gerbang rilis §6.
